@@ -1,5 +1,6 @@
-# CARRYOVER-SPEC v3.4
-# Carryover · 跨 Agent 任务接续内核 · 需求与设计规格（执行文档）
+# CARRYOVER-SPEC
+
+**跨 Agent 任务接续内核 · 需求与设计规格（执行文档）**
 
 ```yaml
 doc_id: CARRYOVER-SPEC
