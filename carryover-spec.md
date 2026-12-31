@@ -5,8 +5,8 @@
 ```yaml
 doc_id: CARRYOVER-SPEC
 project_name: Carryover   # 取义 carryover work：未完成的工作结转给下一执行者继续
-version: 3.4
-date: 2026-12-26
+version: 3.5
+date: 2026-12-31
 reader: AI coding agent（本文档的唯一预期读者与执行者）
 status: executable-spec
 language: 中文说明 + 英文标识符；标识符、路径、命令、schema 字段名为规范内容，不得改写
@@ -81,7 +81,7 @@ loop:
 
 ### 2.1 产品定义
 
-独立跨平台常驻服务，项目名 **Carryover**（daemon `carryoverd`，CLI `carryover`；命名决策与撞名核查见 §7-D1）。使任意 coding agent 能在另一 agent 停止处继续同一 task：代码状态、进度、失败尝试、验收标准全部外置于 agent 会话之外。不依附任何 IDE/ADE；Orca 等编排器是可选共存环境，不是依赖。
+独立跨平台常驻服务，项目名 **Carryover**（daemon `carryoverd`，CLI `carryover`；命名决策与撞名核查见 §7-D1）。使任意 coding agent 能在另一 agent 停止处继续同一 task：代码状态、进度、失败尝试、验收标准全部外置于 agent 会话之外。不依附任何 IDE/ADE；Orca、CodexHost 等多 Agent 工作台/编排器是可选共存环境，不是依赖（深度分析与对比见附录C）。
 
 ### 2.2 功能需求表
 
@@ -454,7 +454,8 @@ T-A 系列（条件已完整内联，不依赖任何外部文档）：
 ## 8. 参考（非规范；与本文冲突时以本文为准）
 
 - 前身文档 `agent-bridge-review.md` 与 `agent-bridge-prd-v3.md` 已删除（2026-12-26，用户指示）。其有效内容已吸收：租约/签收/幂等/脱敏骨架 → §3/§4；验收条件 → §6.3 T-A 系列；客户端入口 → 附录A。其逐请求取证设计（原 FR-04）在本规格降为 FR-17/P1，P1 开工时如需完整证据字段设计，按 §5.3 escalation 请求补充规格，不得假设原件可找回。
-- Orca 公开文档（协作层参考，非依赖）：onorca.dev；orchestration CLI（retry-of 语义为"新尝试"而非接续）；agent-integrations（"不能证明旧 child 停止即拒绝新 acquisition"语义被本规格 I-04 采纳）。
+- **CodexHost**（多 Agent 协作工作台参考，非依赖）：`https://github.com/BytePioneer-AI/codex-host`（官网 `https://chost.dev`）；纯规则 16KB 跨 Harness 上下文交接（`<handoff_context>` + `thread read` 回查）、插件化 Harness 显式能力边界（不伪造权限/能力、区分未知与确认缺失）、多机 Peer Hub 与本机 HTTP/MCP 外部控制面。深度分析与对比见附录C。
+- **Orca**（ADE 与多 Agent 编排参考，非依赖）：`https://github.com/stablyai/orca`（官网 `https://orca.dev`，旧域 `onorca.dev`）；`orchestration CLI`（`--retry-of` 语义为"新尝试"而非接续）、结构化会话 Lease+Fence 与"租约过期不等于进程死亡 / `unknown` 永不盲目重发"不变量（"不能证明旧 child 停止即拒绝新写入"语义被本规格 I-04 与 FR-06 进一步收严采纳）、同会话跨 Provider Handoff（含权限防降级与 36K 预算摘录）、每轮前 Git Rewind Checkpoint 及多账号限额热切。深度分析与对比见附录C。
 - 同类设计参考（仅借鉴语义，非依赖）：Wearer-Lab/agent-relay（单二进制形态）、akashpandey/agent-relay（限额接力工作流）、Concord MCP（交接签收）、Coordinaut（租约续期）。命名已避开 agent-bridge（rennerdo30，已归档）与 agent-relay 系；baton/continuator/carryon 撞名核查记录见 §7-D1。
 
 ---
@@ -487,3 +488,77 @@ T-A 系列（条件已完整内联，不依赖任何外部文档）：
 - **双平面拓扑**：控制面 = agent 主动经 MCP 上报账本、签收、核验（图中蓝色回路）；执行面 = 内核经 A/B/C/D 适配器派发、停止、采集事件（橙色）。两平面独立：agent 可以只接控制面（用户自开的会话，内核不托管其进程），也可以被全托管；D 级仅人工接力。
 - **两条旁路**：模型流量由各 agent 自有订阅直连供应商，内核不截获（观测 P1 仅原生事件/显式代理）；外部 IDE/编排器直写磁盘属受管外写入，只能检测+冻结+转人工（FR-07 / I-04）。
 - **文件面**：agent 在受租约（epoch）约束下写 worktree；内核快照器写隐藏 ref `refs/carryover/{task}/{snapshot}` 与 data_dir/cas，不推送、不进仓库数据目录。
+
+---
+
+## 附录C：参考项目深度分析与 Carryover 对比（非规范）
+
+> 调研基线：2026-12-31（直接核对两仓公开源码与架构文档）。本附录为非规范参考；任何与 §1–§7 冲突之处一律以正文规范为准。
+
+### C.1 CodexHost（`BytePioneer-AI/codex-host`）深度分析
+
+- **定位与产品形态**（基线 `v0.69.0`，LGPL-3.0）：以「Codex 级简洁体验的多 Agent 协作工作台」为目标，围绕单一本地共享 Host Runtime，同时提供独立 Tauri 桌面端、官方 Codex Desktop 非侵入式增强模式、Web UI（基于 DSH Web UI 演进）、原生移动端（iOS SwiftUI / Android Kotlin）与 CLI/HTTP/MCP 外部控制面。核心场景是**跨 Harness 并行委派（`#` 子会话自动回传）**、**多 Agent 群聊（自定义 Role + `@mention` 中继）**、**跨 Harness 上下文交接**与**多机对等网格（Peer Hub）**。
+- **技术栈与存储**：TypeScript / Node.js（22.19+ / 24）承担 Host Runtime、Web Server、Harness Plugins 与 Web UI；Rust 负责原生启动器、平台进程集成、Tauri 桌面壳与更新器。持久化采用本地 JSON / JSONL 映射与事件文件（如 `handoffs/handoffs.json`、`remote-peers-v1.json`、`external-clients.json`、`client-events/<name>/<date>.jsonl`），**不自建第二份完整对话正文事实源**，历史回放直读各原生 Harness 存储或协议接口。
+- **Agent 接入与能力边界**：通过 Cordis 插件生命周期与 `HarnessAdapter / HarnessSession` 强类型契约预装 20+ coding agents（Codex、Claude Code、Pi、OpenCode、Grok、OMP、DSH、Qwen Code、Devin、Antigravity、Kiro、CodeBuddy、WorkBuddy、Cursor、Hermes、Qoder、Kimi Code、ZCode、Copilot、Doubao、Command Code），统一走官方 SDK / 原生 RPC / ACP。其 `capability-boundaries.md` 坚持**不伪造能力、不模拟权限、区分「未知」与「确认缺失」**（如 Pi 无原生权限模式即不造开关，Cursor/Kiro V3 无法确认全放行则 `unattended-full-access` 显式返回 `unsupported`）。但**无声明式 PTY 通用兜底层**，接入新 agent 需编写 TypeScript 插件包。
+- **跨 Harness 上下文交接（`cross-harness-handoff.md`）**：
+  - 通过 Host RPC `codexhost/thread/handoff` 从源 Thread 的**已完成（`completed` / `unknown`）Turn 边界**派生独立的新目标 Thread；每个 Thread 仍严格归属单一 Harness，源 Thread 只读保留。
+  - **纯规则预算打包（不调用 LLM 总结，硬上限 `16,000` UTF-8 字节）**：`<handoff_context>` 包含防注入声明（标注为历史而非新指令）、来源元信息与 CLI 原文回查命令（`codexhost thread read <id> --view messages`）、最新 Plan（≤2 KB）、Turn 1 初始需求锚点、从交接边界倒序装填的尾部完整轮次（单条 ≤5 KB，非对称截断：用户留头、助手留尾，附最近 1–2 轮 `[edited]`/`[command]` 摘要）、以及中间省略轮次单行索引（≤25 行 / ≤2 KB）。
+  - **双通道注入与关系迁移**：官方 Codex 通过 `thread/inject_items` 写入；外部 Harness 写入 `pendingInjectedText` 首轮置前、回放时按 SHA-256 剥离。常规最新轮次交接还支持迁移活跃 `watch` 订阅（`watchRebindV1`，区分 `inFlightWatches`）、重绑本地群聊席位（含符号链接真实路径校验与目录冲突预检）以及父子委派树归属继承。
+- **委派 Worktree、多机 Mesh 与外部控制面**：
+  - `delegate start --worktree <branch> [--base <ref>]` 在受管池（支持跨卷/跨盘自动分流）基于提交 SHA 创建独立 Git worktree，不复制未提交改动、不自动合并；委派失败时因“无法证明子 Thread 未启动”而保留 worktree。
+  - Peer Hub 支持 LAN / Tailscale / 自研 SSH 隧道 / 加密 Relay 双向互配与跨机委派，严格限制 **1-hop 防环路**，并按目标节点视角翻译 `thread://` 引用。
+  - 本机 `127.0.0.1:4398` 暴露 HTTP `/v1/*`、Streamable HTTP `/mcp`（17+ 工具，与 CLI 一一对应）与 SSE `/v1/events`，以 `read` / `dispatch` 区分令牌权限；模型流量 Local-first 直连官方供应商，不经代理。
+- **在任务接续维度上的优势与局限**：
+  - **优势**：跨 Harness 协作体验极佳，16 KB 纯规则零模型成本交接包设计克制且工程成熟，原生能力边界诚实度高，多机 Mesh 与群聊委派已成体系。
+  - **局限（相对 Carryover 目标）**：本质是**会话级交接（Thread Handoff）**而非**任务级接续（Task Continuation）**——缺少外置 append-only 进度账本（`done`/`in_progress`/`todo`/`dead_ends`）、工作区内容寻址快照冻结（含未跟踪文件与 `tainted` 检测）、worktree 级写租约（`epoch`）与 `stop_and_prove` 隔离接管、接续前自动重放 `verify_cmd` 核验与重复工作率度量；无人值守委派面向信任环境的原生 bypass/yolo 模式，亦无强制脱敏拦截管线与人工/Agent 审批面硬隔离。
+
+### C.2 Orca（`stablyai/orca`）深度分析
+
+- **定位与产品形态**（基线 `v1.4.214`，MIT）：定位为「Bots inside of your ADE（Agentic Development Environment）」，全栈开源多 Agent 开发环境。以 Electron 桌面端为核心，集成了并行 Git Worktree 管理、Chat UI 与原始 Terminal 视图、Monaco 编辑器与行级 AI Diff 批注、内嵌浏览器（Design Mode）、移动模拟器、Computer Use、GitHub/Linear/Jira 任务抽屉、常驻 Bots（接入 Slack/Discord/GitHub/Linear/Google/Webhook 与定时自动化，`SOUL.md`/`MEMORY.md`）、无头服务端 `orcad`、React Native 移动端与云端 Orca Relay。
+- **进程拓扑与技术栈**：TypeScript / Node.js 24（Electron main / `orcad` headless runtime / React 19 / CLI / React Native）+ Rust 原生辅助（`orca-terminal-host` PTY 托管、`orca-sidecar` 等）。`OrcaRuntimeService` 拆分约 50 个 runtime parts，暴露统一内部 RPC（方法级声明 `callers` 控制 phone/teammate 权限）；独立常驻 Terminal Daemon 使终端跨重启保活；聊天 journal、编排状态与 Bot 任务使用 SQLite（含独立读写 DB worker 线程）；子进程统一经 `@orca/process-host` 管理。
+- **双轨 Agent 接入**：覆盖 **40+ CLI agents**，同时维护两条执行轨道：
+  1. **Structured Chat（20+ 主流 agent）**：通过官方 SDK / ACP / 专用 Adapter 直连 agent，消息、工具、审批、队列与恢复状态统一写入 Orca 自有 SQLite **journal**；
+  2. **Terminal / Transcript 轨（任意 CLI agent）**：在 `orca-terminal-host` PTY 中运行，靠 Agent Hooks 与原生落盘 transcript 解码器提供状态投影与跨机 `Agent Session History`，并支持 Chat ↔ Terminal 复制/恢复（`Resume in New Chat` / `Open a copy in terminal`）。
+- **并发所有权、退出证明与投递不变量（工程深度极高）**：
+  - **会话级 Lease + 单调 Fence**：Lease 状态为 `reserved | live | conflicted | released`，每次所有权变化递增 `fence`，旧 fence 写入与事件一律拒绝；重启后置 `unreconciled`，完成进程核查前禁止写入。明确不变量：**租约过期不等于进程死亡（An expired lease is not proof of death）**。
+  - **投递先落盘与 `unknown` 禁重发**：消息交接（handover）先写 journal 再调用 agent；送达状态细分 `pending | accepted | rejected | unknown`，进程异常中断时落为 `unknown` 且**绝不自动重发**，仅证明未送达的 `rejected` 可回退队列。
+  - **Worker 生命周期三态拆分**：编排层显式区分 `Settled`（Dispatch 已结算）、`Ended`（会话休眠）与 `Destroyed`（已证明进程消失）；沉默、超时或 `unverifiable` 不构成退出证明，`worker-stop` / `worker-release` 无法确认时以 `stop_unknown` / `release_unknown` 非零退出。
+  - **但存在与 Carryover I-04 不同的恢复取舍**：重启恢复路径在非 `conflicted` 场景（尤其是 Windows 上不发终止信号）允许在无死亡证明下释放租约并以更高 fence 重启下一会话，且不强制切新 worktree 还原工作区快照。
+- **跨 Agent 交接、代码回退与限额续跑**：
+  - **同会话跨 Agent 交接（`Hand Off to Agent` / `structured-agent-session-provider-handoff.ts`）**：在**同一聊天内**切换底层 Provider 并递增 `runtimeFence`（保留 `providerHandleChain`）；内置**权限防降级校验**（当前处于 `Ask` 审批模式时，拒绝切换到不支持审批的目标 agent）；上下文构造采用 `MAX_CONTEXT_CHARS = 36,000` 预算（其中工具调用/结果对独立占 8,000 字符预算、单条消息 ≤8,000 字符、SQLite 读取硬封顶 128 KiB / 256 行），自动跳过 `reasoning` 块，保留首条需求 + 最新交互 + 关键工具证据，超长载荷经私有临时 spill 文件流式导出，并包裹防注入 preamble/closer。
+  - **每轮前文件快照（`RewindCheckpointService`）**：每轮前在 5s 预算内记录 Git checkpoint ref，支持「Rewind to here + Also rewind workspace files」一键撤销 agent 与人工修改，但服务于交互回退而非跨 agent 续作验真或审查失效传播。
+  - **限额恢复与编排 CLI**：针对 Claude/Codex 提供多账号隔离 home **热切换（Hot-swap accounts）** 与限额重置定时自动续跑（24 小时内有效），偏重**同厂商连续性**；`orca orchestration` 提供 `Run / Task / Dispatch / Message / Decision Gate` 监督式多工编排（支持跨机 `--on <server>`、4 层嵌套与群发地址），其中 `--retry-of <dispatchId>` 为复用工作区的重新尝试，完成度依赖 worker 自报 `worker_done`。
+- **安全与隐私取舍**：文档显式说明**默认聊天与 Bot 权限为 `Full access`**（需用户手动切 `Ask`）；远程/移动与 Slack/GitHub/Linear 连接器经由 Orca Cloud / Relay 转发；Bot 导入采用 best-effort 跳过密钥/数据库文件；默认开启可退出的匿名遥测。
+- **在任务接续维度上的优势与局限**：
+  - **优势**：会话级 Lease/Fence、投递 `unknown` 不重发、退出证明三态、`Hand Off to Agent` 权限防降级与 36K 预算化上下文引擎均经过大规模实战打磨；Chat/Terminal 双轨覆盖面广。
+  - **局限（相对 Carryover 目标）**：重型全栈 ADE 形态与 Electron/Node 栈体量庞大；对外面向 agent 的控制面以专用 `orca` CLI 为主而非标准 MCP Server；缺少独立于对话之外的不可变 `ticket`、append-only 步骤账本与失败黑名单（`dead_ends`）、冻结含未跟踪文件的内容寻址快照及失效传播（I-06）、接续前自动重放 `verify_cmd` 核验与完成门槛（I-07）；默认 `Full access` 与云 Relay/遥测亦与 Carryover 的最小权限和零遥测边界相反。
+
+### C.3 三方核心维度对比（Carryover vs CodexHost vs Orca）
+
+| 维度 | CodexHost (`BytePioneer-AI/codex-host`) | Orca (`stablyai/orca`) | Carryover（本规格） |
+| --- | --- | --- | --- |
+| **核心定位** | 多 Agent 协作 GUI 工作台（委派 / 群聊 / 多机 Mesh） | 全栈开源 ADE + 常驻 Bot 编排平台 | 独立无头优先的**跨 Agent 任务接续内核** |
+| **产品形态与栈** | Tauri 桌面壳 + Codex Desktop 增强 + Web + 原生移动；TS(Node) + Rust；LGPL-3.0 | Electron 桌面 ADE + `orcad` + React Native 移动 + 云 Relay；TS(Node/Bun) + Rust；MIT | 单二进制常驻内核 `carryoverd` + CLI + 内嵌 Dioxus WASM Web Console；纯 Rust（目标空闲 RSS < 30MiB） |
+| **一等公民实体** | `Thread / Turn / Group Room / Watch / Peer` | `Workspace(Worktree) / Structured Session(Journal) / Bot / Run-Task-Dispatch-Gate` | `Task / Run / Lease(epoch) / Snapshot(CAS) / Ledger / Ticket / Approval` |
+| **跨 Agent 接续机制** | 派生新 Thread；16 KB 纯规则 `<handoff_context>`（不调 LLM）+ CLI 原文回查；仅在 `completed/unknown` 轮边界 | 同会话切换 Provider（递增 fence）+ 36K 预算摘录（含工具对、跳 reasoning、大载荷 spill）；另有同厂商账号热切与限额重置续跑 | L0–L3 分级接续；不可变 `ticket`（含 `goal/acceptance/baseline/ledger_ref/dead_ends/next_intent/missing[]`）；猝死可从事件/日志/终端重建账本并标 `inferred` |
+| **工作区与代码快照** | 仅传递 `sourceCwd`；委派可选建新 worktree（不带未提交改动）；无快照冻结与污染检测 | 每轮前 5s 预算捕获 Git checkpoint ref 供人工 Rewind；无未跟踪 CAS 清单或审查失效传播 | 冻结 index+工作区+未跟踪文件至隐藏 ref + CAS；检测冻结期外部写入标 `tainted`；内容变更自动失效旧审查/审批（I-06） |
+| **并发写保护与退出证明** | 源 Thread 只读；无 worktree 级写租约/epoch；委派失败因无法证死保留目录 | 会话级 Lease+Fence；严守“租约过期 ≠ 进程已死”与 `stop_unknown`；但部分重启恢复路径允许无证明释放租约 | Worktree 级独占写租约 + 单调 `epoch`（`STALE_LEASE`）；未证明前任退出 **MUST_NOT 原地接管**（I-04），强制新 worktree 还原快照或转人工 |
+| **接续前核验与完成门槛** | 无自动重放核验；无重复工作率指标；由人/父会话看 Diff 判断 | 编排层 `worker_done` 依赖 worker 自报 `--outcome`；`--retry-of` 属新尝试而非核验续作 | 新 run 写前 MUST 重放 `ledger.done` 的 `verify_cmd` 子集（§3.5），不一致即停转人工；`exit 0 ≠ done`（I-07），需全部 acceptance + 有效审查 |
+| **Agent 接入与开放性** | 20+ 原生插件（SDK/RPC/ACP），能力边界诚实；无声明式 PTY 兜底，新接入需写插件代码 | 40+ CLI agents（20+ Structured Chat 原生适配 + 任意 CLI 走 Rust PTY 终端轨 + transcript 解码） | 开放集合四级（A/B 原生无头 + C 级 YAML manifest 通用 PTY 驱动零内核代码接入 + D 级脱敏人工接力），统一 T-D01–D06 矩阵验证 |
+| **面向 Agent 控制面** | 本机 HTTP `/v1/*` + Streamable HTTP `/mcp` + CLI + SSE（`read`/`dispatch` 分权） | 专用 `orca` CLI + 内部 RPC（消费外部 MCP，自身不作为标准 MCP Server） | **MCP（stdio + Streamable HTTP）为唯一 agent 编程面** + CLI；审批类工具对 agent 凭据严格不可见 |
+| **默认权限与脱敏安全** | 本地优先不代理流量；无人值守委派使用原生 yolo/bypass（需原生回执确认）；无强制脱敏管线 | 默认聊天/Bot 权限为 **`Full access`**；handoff 跳过 `reasoning` 并防降级；导入 best-effort 过滤密钥；含默认匿名遥测（可关闭） | 默认仅回环、零遥测、不自动 commit/push；启动 agent 强制收紧权限禁用 yolo（NFR-04）；强制脱敏管线 + 拒收思维链正文（R-06/§4.7）；不可信 `acceptance` 禁自动执行 |
+| **多机与远程** | Peer Hub 多机网格（LAN/Tailscale/SSH/Relay），支持 1-hop 跨机委派与原生移动壳 | `orcad` + SSH/WSL/云 VM + 云 Relay + 原生移动 App + 团队共享 | P0 纯本机回环；P1 自配对 TLS + 设备撤销（响应式 Web Console 直用）；P2 桌面壳/多机接力延后按需补规格 |
+
+### C.4 对 Carryover 的设计校准：借鉴项与明确不追随项
+
+1. **应吸收的成熟工程语义（不改变 §1–§7 契约，直接指导对应 WP 实现）**：
+   - **纯规则、零 LLM 依赖的预算化上下文裁剪**（借鉴 CodexHost 16 KB 非对称截断 + Orca 36K 工具证据独立预算与大载荷 spill）：作为 WP-09（Tier B 生成）默认策略，保留初始目标锚点、最新轮次与关键工具/命令结果、显式标记省略区间与回查句柄，避免额外模型调用并控制 `carryoverd` 内存（NFR-06）。
+   - **显式防注入包裹与配置回执确认**（借鉴 CodexHost `<handoff_context>` 防注入声明 + 原生配置确认语义）：注入 ticket/context pack 时显式声明历史材料不可提升为新指令（配合 NFR-03）；Adapter 探测与权限/模型下发（WP-05/07/16）未获原生回执不得标为已生效（配合 R-07 / FR-17）。
+   - **投递先落盘 + `unknown` 永不盲目重发 + 退出证明三态**（借鉴 Orca `native-chat` 与 `worker-teardown` 语义）：在 WP-04/WP-08 中严格区分「未发出（可回退队列）」「已发出未确认（`unknown`，挂起核对禁止盲目重跑）」与「进程已证死（`proven`）」，避免重复执行副作用。
+   - **交接前权限防降级守卫**（借鉴 Orca `queuedPickApprovalRefusal`）：WP-07/WP-08/WP-12 在自动派发或只读审查派发前，若目标 adapter 无法证实满足当前权限收紧/只读要求（能力矩阵为 `unverified`/`unsupported`），应按 NFR-04 / FR-12 拒绝静默放宽并转 `waiting_for_user`。
+2. **明确不追随的方向（守住 Carryover 的差异化护城河）**：
+   - **不做全栈 IDE / ADE / 群聊 / 常驻 Bot 平台**：不内建编辑器、内嵌浏览器、IM 连接器、多 Agent 群聊室或云端 Relay；保持单二进制常驻内核与可嵌入式控制面，避免与 CodexHost / Orca 正面堆砌 UI 广度。
+   - **不退化为纯聊天记录搬运**：任何交接均围绕「不可变 `ticket` + 外置 `ledger` + 冻结 `snapshot` + 写前 `verify` + 重复工作率」闭环展开（见 §3），而非仅把历史对话贴进新会话。
+   - **不放松安全与隔离不变量**：不采用 `Full access` / `yolo` 默认权限，不在无退出证明下原地释放写租约（严守 I-04），不跳过强制脱敏管线（§4.7）与人工审批面硬隔离。
+3. **共存与协同定位**：
+   - Carryover 与 CodexHost / Orca 并非互斥替代。开发者可在 CodexHost（偏重跨 Harness 群聊/委派/多机桌面）或 Orca（偏重并行 Worktree ADE 与 Bot 平台）中正常开展日常开发，同时通过 **MCP 控制面**将长周期、高返工风险或跨厂商额度接力的任务纳入 Carryover 的 `task/ledger/ticket/verify` 闭环；若外部工作台直接修改了受 Carryover 租约保护的 worktree，Carryover 通过快照 `tainted` 检测与冻结机制安全转人工处理（见附录B 旁路拓扑）。
